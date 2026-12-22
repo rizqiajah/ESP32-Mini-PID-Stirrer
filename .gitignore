@@ -18,3 +18,7 @@ backup/
 
 # TypeScript build info
 *.tsbuildinfo
+
+# Data rahasia firmware (WiFi, MQTT, sertifikat)
+firmware/**/secrets.h
+secrets.h

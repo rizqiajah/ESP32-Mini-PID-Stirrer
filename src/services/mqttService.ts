@@ -9,8 +9,11 @@ import {
   TelemetryPoint,
 } from '../types/telemetry';
 
+/** Alamat bawaan versi lama yang mungkin masih tersimpan di browser. */
+export const OLD_DEFAULT_BROKERS = ['wss://broker.hivemq.com:8884/mqtt'];
+
 export const DEFAULT_MQTT_CONFIG: MqttConnectionConfig = {
-  brokerUrl: 'wss://broker.hivemq.com:8884/mqtt',
+  brokerUrl: 'wss://z885afc1.aka.ap-southeast-1.emqxsl.com:8084/mqtt',
   clientId: `skm-pengaduk-web-${Math.random().toString(16).slice(2, 10)}`,
   topicPrefix: 'skm/kel07/pengaduk',
   username: '',

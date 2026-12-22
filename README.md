@@ -38,11 +38,18 @@ npm run build
 ```
 Deploy ke Vercel memakai `vercel.json`.
 
-## Firmware
-`firmware/esp32_pengaduk_pid_mqtt/esp32_pengaduk_pid_mqtt.ino`, dengan library PubSubClient dan ArduinoJson v7.
+## Broker MQTT (EMQX Serverless)
+- ESP32: `z885afc1.aka.ap-southeast-1.emqxsl.com`, port **8883** (TLS).
+- Browser: `wss://z885afc1.aka.ap-southeast-1.emqxsl.com:8084/mqtt` (sudah menjadi bawaan di menu Koneksi ESP32).
+- Keduanya wajib memakai username dan password dari dashboard EMQX. Password di website tidak disimpan dan tidak ditulis di kode, karena situs Vercel bisa dibuka siapa saja.
 
-1. Isi `WIFI_SSID` dan `WIFI_PASSWORD`.
-2. Ganti `TOPIC_PREFIX` dengan teks unik, lalu isi nilai yang sama di menu Koneksi ESP32. Broker bawaan bersifat publik.
-3. Unggah, buka website, pilih Koneksi ESP32, lalu Hubungkan.
+## Firmware
+Satu-satunya sketch ada di `firmware/esp32_pengaduk_pid_mqtt/`. Library: PubSubClient dan ArduinoJson v7.
+
+1. Bila `secrets.h` belum ada, salin `secrets.example.h` menjadi `secrets.h` di folder yang sama.
+2. Di `secrets.h`, isi `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_USER`, `MQTT_PASS`, lalu tempel CA certificate dari dashboard EMQX ke `EMQX_CA_CERT`.
+3. Buka `esp32_pengaduk_pid_mqtt.ino` di Arduino IDE, lalu Verify dan Upload.
+
+`secrets.h` dikecualikan dari Git, jadi password tidak ikut ter-push ke GitHub.
 
 Motor mati otomatis bila MQTT terputus lebih dari 5 detik (`FAILSAFE_MS`).

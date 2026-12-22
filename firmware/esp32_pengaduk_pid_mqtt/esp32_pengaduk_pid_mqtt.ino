@@ -19,24 +19,26 @@
  *   disturbance {"active":true}   -> hanya penanda waktu gangguan di telemetri
  *   config      {"cpr":937.2}     -> kalibrasi encoder, tersimpan di flash
  *
- * Catatan: Untuk terhubung ke dashboard web di Vercel, gunakan broker MQTT
- * yang mendukung TCP (port 1883/8883 untuk ESP32) dan WebSocket Secure wss://
- * (port 8884/8084 untuk browser).
+ * Broker: EMQX Serverless (TLS). ESP32 memakai port 8883 dengan sertifikat CA
+ * dari dashboard EMQX; browser memakai wss://<alamat>:8084/mqtt.
  */
 
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
 
 // ===================== KONFIGURASI WIFI & MQTT =====================
-const char* WIFI_SSID     = "NAMA_WIFI_ANDA";
-const char* WIFI_PASSWORD = "PASSWORD_WIFI_ANDA";
+// WIFI_SSID, WIFI_PASSWORD, MQTT_USER, MQTT_PASS dan EMQX_CA_CERT ada di secrets.h
+// (satu folder dengan file ini). secrets.h tidak ikut ke Git; salin dari
+// secrets.example.h bila belum ada.
+#include "secrets.h"
 
-const char* MQTT_BROKER   = "broker.hivemq.com"; // atau host HiveMQ Cloud / EMQX
-const int   MQTT_PORT     = 1883;                // 8883 jika TLS (gunakan WiFiClientSecure)
-const char* MQTT_USER     = "";
-const char* MQTT_PASS     = "";
+// EMQX Serverless: hanya menerima koneksi TLS (port 8883 untuk ESP32,
+// wss://...:8084/mqtt untuk browser) dan wajib username & password.
+const char* MQTT_BROKER   = "z885afc1.aka.ap-southeast-1.emqxsl.com";
+const int   MQTT_PORT     = 8883;
 const char* TOPIC_PREFIX  = "skm/kel07/pengaduk";
 
 // ===================== KONFIGURASI PIN GPIO =====================
@@ -101,7 +103,7 @@ QueueHandle_t sampleQueue;
 volatile unsigned long lastMqttOkMs = 0;
 unsigned long bootMs = 0;
 
-WiFiClient espClient;
+WiFiClientSecure espClient;
 PubSubClient mqtt(espClient);
 Preferences prefs;
 
@@ -423,6 +425,18 @@ void setup() {
   mqtt.setBufferSize(1024);
   mqtt.setSocketTimeout(4);
   mqtt.setKeepAlive(15);
+  // Sertifikat CA membuktikan bahwa ESP32 benar-benar terhubung ke broker EMQX.
+  if (strlen(EMQX_CA_CERT) > 0) {
+    espClient.setCACert(EMQX_CA_CERT);
+  } else {
+    espClient.setInsecure();
+    Serial.println();
+    Serial.println("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
+    Serial.println("PERINGATAN: EMQX_CA_CERT di secrets.h masih kosong.");
+    Serial.println("Koneksi TLS tetap terenkripsi, tetapi server TIDAK diverifikasi.");
+    Serial.println("Tempel CA certificate dari dashboard EMQX ke secrets.h.");
+    Serial.println("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
+  }
   mqtt.setServer(MQTT_BROKER, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
 }

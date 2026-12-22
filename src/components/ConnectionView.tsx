@@ -95,7 +95,7 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({
           {field('brokerUrl', 'Alamat broker (wss://)')}
           {field('topicPrefix', 'Awalan topik (harus sama dengan TOPIC_PREFIX di firmware)')}
           <div className="grid grid-cols-2 gap-3">
-            {field('username', 'Username (opsional)')}
+            {field('username', 'Username EMQX')}
             {field('password', 'Password (tidak disimpan)', 'password')}
           </div>
           <Btn tone="primary" type="submit" className="w-full py-2">
@@ -104,8 +104,10 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({
           </Btn>
         </form>
         <p className="text-[11px] leading-relaxed text-slate-400">
-          broker.hivemq.com bersifat publik: siapa pun yang tahu awalan topik bisa membaca data dan
-          menggerakkan motor. Ganti awalan topik dengan yang unik, di sini dan di firmware.
+          EMQX Serverless wajib memakai username dan password (menu Access Control › Authentication di
+          dashboard EMQX). Password hanya dipakai selama halaman terbuka dan tidak disimpan, jadi ketik ulang
+          setelah halaman dimuat ulang. Sebaiknya buat pengguna khusus browser yang hanya boleh mengakses topik
+          awalan di atas.
         </p>
       </Card>
 

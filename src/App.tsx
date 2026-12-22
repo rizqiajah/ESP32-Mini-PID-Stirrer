@@ -24,7 +24,7 @@ import {
 } from './simulation/metrics';
 import { ExperimentRunner, RunnerView } from './experiments/runner';
 import { clearPersistedState, usePersistentState, useRunStore } from './experiments/store';
-import { DEFAULT_MQTT_CONFIG, PengadukMqttClient } from './services/mqttService';
+import { DEFAULT_MQTT_CONFIG, OLD_DEFAULT_BROKERS, PengadukMqttClient } from './services/mqttService';
 import { exportTelemetryToCsv } from './utils/csvExport';
 import { Sidebar } from './components/Sidebar';
 import { HeaderBar } from './components/HeaderBar';
@@ -128,6 +128,12 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [source, setSource] = usePersistentState<DataSourceMode>('source', 'DUMMY');
   const [savedConfig, setSavedConfig] = usePersistentState('mqtt', INITIAL_CONNECTION);
+  // Browser yang pernah memakai alamat bawaan lama dipindah ke broker EMQX
+  useEffect(() => {
+    if (OLD_DEFAULT_BROKERS.includes(savedConfig.brokerUrl)) {
+      setSavedConfig((c) => ({ ...c, brokerUrl: DEFAULT_MQTT_CONFIG.brokerUrl }));
+    }
+  }, [savedConfig.brokerUrl, setSavedConfig]);
   // Password sengaja tidak ditulis ke localStorage
   const [password, setPassword] = useState('');
   const [connectNonce, setConnectNonce] = useState(0);
