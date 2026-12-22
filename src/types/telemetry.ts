@@ -71,6 +71,12 @@ export interface PidParameters {
   kd: number;
   setpointRpm: number;
   sampleTimeMs: number;
+  /** Laju perubahan setpoint manual (RPM/s). 0 = langsung. Uji step selalu memakai step murni. */
+  rampRpmPerSec: number;
+  /** Feedforward: RPM per % duty dari uji open-loop. 0 = feedforward mati. */
+  ffSlope: number;
+  /** Feedforward: duty (%) saat RPM nol (deadzone). */
+  ffOffset: number;
 }
 
 export interface StepDutyConfig {
@@ -115,6 +121,12 @@ export interface TelemetryPoint {
   /** Hitungan encoder kumulatif, untuk kalibrasi CPR. */
   encoderTotal: number | null;
   cpr: number | null;
+  /** Setpoint yang diminta; setpointRpm adalah setpoint efektif (bisa sedang dilandaikan). */
+  targetRpm: number;
+  /** Pengaturan aktif di perangkat; null bila firmware lama tidak mengirimnya. */
+  rampRpmPerSec: number | null;
+  ffSlope: number | null;
+  ffOffset: number | null;
 }
 
 export interface TransientMetrics {
@@ -187,6 +199,8 @@ export interface RunRecord extends RunPlan {
   points: RunPoint[];
   /** true bila titik dicatat manual dari telemetri live, bukan dari step. */
   manual?: boolean;
+  /** CPR encoder yang aktif di ESP32 saat data diukur (hanya sumber ESP32). */
+  cpr?: number | null;
 }
 
 export type VariantKey = 'var1' | 'var2' | 'var3';

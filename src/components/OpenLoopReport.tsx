@@ -91,6 +91,7 @@ export const OpenLoopReport: React.FC<OpenLoopReportProps> = (p) => {
       startedAt: Date.now(),
       initialRpm: 0,
       manual: true,
+      cpr: p.source === 'MQTT' ? last.cpr : undefined,
       points: win.map((h) => ({
         t: Number((h.elapsedSec - win[0].elapsedSec).toFixed(3)),
         rpm: h.actualRpm,

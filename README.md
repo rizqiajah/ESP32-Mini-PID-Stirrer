@@ -5,7 +5,7 @@ Dashboard web untuk memantau, mengendalikan, dan mengambil data uji **Pengaduk M
 ## Perangkat keras
 - **Mikrokontroler**: ESP32 DevKitC
 - **Motor**: JGA25-370 12 V 220 RPM dengan encoder bawaan (A = GPIO 32, B = GPIO 33)
-- **Driver**: BTS7960 (RPWM = 25, LPWM = 26, R_EN & L_EN = 27, PWM 1 kHz 8-bit)
+- **Driver**: BTS7960 (RPWM = 25, LPWM = 26, R_EN & L_EN = 27, PWM 20 kHz 8-bit)
 - **Buck converter**: LM2596
 
 > CPR encoder bawaan firmware adalah 937,2 (rasio 21,3). Rasio itu lazimnya milik varian 280 RPM, jadi **kalibrasi dulu** di menu Koneksi ESP32. Semua nilai RPM bergantung pada angka ini.
@@ -53,3 +53,16 @@ Satu-satunya sketch ada di `firmware/esp32_pengaduk_pid_mqtt/`. Library: PubSubC
 `secrets.h` dikecualikan dari Git, jadi password tidak ikut ter-push ke GitHub.
 
 Motor mati otomatis bila MQTT terputus lebih dari 5 detik (`FAILSAFE_MS`).
+
+Catatan kendali:
+- Encoder dibaca penghitung hardware PCNT dengan filter glitch (`USE_PCNT 1`). Bila bagian PCNT gagal dikompilasi di board Anda, ubah menjadi `0` untuk kembali ke interrupt.
+- RPM dihitung dari jendela minimal 50 ms. Ts 50 ms adalah nilai yang disarankan; Ts 10–20 ms hanya untuk membandingkan pengaruh Ts.
+- Setpoint yang diubah manual dilandaikan (default 100 RPM/s). Tombol uji tetap memakai step murni.
+- Feedforward opsional diambil dari hasil uji Open-Loop 10–100% (tombol di halaman PID Tuning).
+
+Telemetri dikirim berkelompok tiap 100 ms dalam format ringkas (`"v":2`, larik `s`). Bila pengiriman tertinggal, sampel terlama dibuang sehingga grafik tidak tertinggal. Website menampilkan keterlambatan data di header dan halaman Koneksi; di atas 1 detik muncul peringatan.
+
+### Cek CPR encoder
+1. Di halaman Koneksi ESP32, bagian Kalibrasi CPR, isi Jumlah putaran = 10 dan pastikan motor mati.
+2. Tandai poros output, tekan Mulai hitung, putar poros dengan tangan tepat 10 putaran, lalu simpan.
+3. Cek hasilnya: dengan CPR benar, duty 100% tanpa beban (mode Step Duty) terbaca sekitar 220 RPM, sedikit di bawahnya bila tegangan turun. Jauh di atas 220 berarti CPR terlalu kecil atau ada pulsa derau.

@@ -34,6 +34,8 @@ interface PidClosedLoopViewProps {
   onRunPidStepTest: () => void;
   onToggleDisturbance: () => void;
   onChangeBandPct: (band: SettlingBandPct) => void;
+  /** Garis linear dari uji Open-Loop, dipakai sebagai feedforward; null bila belum diuji. */
+  ffFit: { slope: number; offset: number } | null;
 }
 
 export const PidClosedLoopView: React.FC<PidClosedLoopViewProps> = ({
@@ -50,7 +52,9 @@ export const PidClosedLoopView: React.FC<PidClosedLoopViewProps> = ({
   onRunPidStepTest,
   onToggleDisturbance,
   onChangeBandPct,
+  ffFit,
 }) => {
+  const ffOn = pid.ffSlope > 0;
   const visibleData = history.slice(-160);
 
   return (
@@ -217,6 +221,73 @@ export const PidClosedLoopView: React.FC<PidClosedLoopViewProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+
+          {pid.sampleTimeMs < 50 && (
+            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+              Ts di bawah 50 ms: tiap sampel hanya berisi sedikit pulsa encoder, jadi firmware menghitung RPM
+              dari jendela 50 ms. Pakai Ts 50 ms untuk pemakaian biasa; Ts kecil hanya untuk membandingkan
+              pengaruh Ts.
+            </p>
+          )}
+
+          <div className="space-y-3 rounded-xl border border-[#2f3642] bg-[#1a1f27] p-3">
+            <div>
+              <div className="mb-1.5 flex justify-between text-xs">
+                <span className="text-slate-300">Landai setpoint (RPM/s)</span>
+                <span className="font-mono-num font-bold text-[#60a5fa]">
+                  {pid.rampRpmPerSec > 0 ? pid.rampRpmPerSec : 'Mati'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[0, 50, 100, 200].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => onChangePid({ rampRpmPerSec: r })}
+                    className={`rounded-md border px-2 py-1 font-mono-num text-[11px] font-semibold transition ${
+                      pid.rampRpmPerSec === r
+                        ? 'border-[#3b82f6]/50 bg-[#2563eb]/20 text-[#93c5fd]'
+                        : 'border-[#323a47] bg-[#222730] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {r === 0 ? 'Mati' : r}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                Setpoint yang diubah manual naik/turun bertahap agar motor tidak menyentak. Tombol uji tetap
+                memakai step murni.
+              </p>
+            </div>
+            <div>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-300">Feedforward dari uji Open-Loop</span>
+                <button
+                  type="button"
+                  disabled={!ffOn && !ffFit}
+                  onClick={() =>
+                    onChangePid(
+                      ffOn || !ffFit ? { ffSlope: 0, ffOffset: 0 } : { ffSlope: ffFit.slope, ffOffset: ffFit.offset }
+                    )
+                  }
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    ffOn
+                      ? 'border-[#3b82f6]/50 bg-[#2563eb]/20 text-[#93c5fd]'
+                      : 'border-[#323a47] bg-[#222730] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {ffOn ? 'Aktif' : 'Mati'}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                {ffOn
+                  ? `Duty dasar = ${pid.ffOffset.toFixed(1)}% + setpoint / ${pid.ffSlope.toFixed(2)}. PID hanya mengoreksi sisanya. Ikut terpakai saat uji, jadi matikan bila laporan meminta PID murni.`
+                  : ffFit
+                  ? 'Membuat duty tidak jatuh ke 0 saat RPM sedikit melewati setpoint, sehingga putaran lebih halus.'
+                  : 'Jalankan uji 10–100% di halaman Open-Loop dulu untuk mengaktifkannya.'}
+              </p>
             </div>
           </div>
 

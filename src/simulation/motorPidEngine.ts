@@ -54,14 +54,22 @@ export class MotorPidSimulator {
     kd: DEFAULT_VARIANTS.var3.kd,
     setpointRpm: 160,
     sampleTimeMs: 50,
+    rampRpmPerSec: 100,
+    ffSlope: 0,
+    ffOffset: 0,
   };
+  /** Setpoint efektif (dilandaikan), sama seperti firmware. */
+  private spEff = 0;
+  /** Riwayat [waktu, hitungan kumulatif] untuk RPM berjendela minimal 50 ms. */
+  private rpmHist: [number, number][] = [];
+  private prevRpm = 0;
+  private stepPending = false;
   private manualDutyPct = 60;
   private disturbanceActive = false;
   private experimentNo = 1;
 
   private timeSinceLastPidSec = 0;
   private integralTerm = 0;
-  private prevError = 0;
   private filteredDerivative = 0;
   private currentDutyPct = 0;
   private lastPTerm = 0;
@@ -109,13 +117,13 @@ export class MotorPidSimulator {
 
   public resetPidInternalState() {
     this.integralTerm = 0;
-    this.prevError = 0;
     this.filteredDerivative = 0;
     this.lastPTerm = 0;
     this.lastITerm = 0;
     this.lastDTerm = 0;
     this.timeSinceLastPidSec = 0;
     this.pidFirstSample = true;
+    this.prevRpm = 0;
   }
 
   /** Menerapkan step secara atomik, setara perintah cmd/test di firmware. */
@@ -133,6 +141,7 @@ export class MotorPidSimulator {
     this.loadFactor = 1 + (Math.random() - 0.5) * 0.03;
     this.runId = runId;
     this.runStartSec = this.elapsedSec;
+    this.stepPending = true; // uji memakai step murni, tanpa landai
   }
 
   public stopRun() {
@@ -174,10 +183,30 @@ export class MotorPidSimulator {
         this.lastDeltaCounts = integerCounts;
         this.encoderTotal += integerCounts;
 
-        const quantizedRpm = (60 * integerCounts) / (ENCODER_CPR * actualDt);
+        // RPM dari jendela minimal 50 ms, sama seperti firmware
+        this.rpmHist.push([this.elapsedSec, this.encoderTotal]);
+        while (this.rpmHist.length > 2 && this.elapsedSec - this.rpmHist[1][0] >= 0.05 - 1e-6) {
+          this.rpmHist.shift();
+        }
+        const [t0, c0] = this.rpmHist[0];
+        const span = this.elapsedSec - t0;
+        const quantizedRpm =
+          this.rpmHist.length > 1 && span > 0
+            ? (60 * (this.encoderTotal - c0)) / (ENCODER_CPR * span)
+            : (60 * integerCounts) / (ENCODER_CPR * actualDt);
         const jitter =
           this.trueRpm > 5 ? Math.sin(this.elapsedSec * 37) * 0.4 : 0;
         this.measuredRpm = Math.max(0, quantizedRpm + jitter);
+
+        if (!this.motorOn || this.mode !== 'PID') {
+          this.spEff = this.measuredRpm;
+        } else if (this.stepPending || this.pid.rampRpmPerSec <= 0) {
+          this.spEff = this.pid.setpointRpm;
+        } else {
+          const maxStep = this.pid.rampRpmPerSec * actualDt;
+          this.spEff += Math.max(-maxStep, Math.min(maxStep, this.pid.setpointRpm - this.spEff));
+        }
+        this.stepPending = false;
 
         if (!this.motorOn) {
           this.currentDutyPct = 0;
@@ -190,32 +219,37 @@ export class MotorPidSimulator {
           this.lastITerm = 0;
           this.lastDTerm = 0;
         } else {
-          const error = this.pid.setpointRpm - this.measuredRpm;
+          const error = this.spEff - this.measuredRpm;
           // Cegah lonjakan derivatif semu pada sampel pertama setelah reset
           if (this.pidFirstSample) {
-            this.prevError = error;
+            this.prevRpm = this.measuredRpm;
             this.pidFirstSample = false;
           }
+          const ff =
+            this.pid.ffSlope > 0.01 && this.spEff > 0
+              ? Math.max(0, Math.min(100, this.pid.ffOffset + this.spEff / this.pid.ffSlope))
+              : 0;
           const pTerm = this.pid.kp * error;
 
-          const rawDeriv = (error - this.prevError) / actualDt;
+          // Derivatif dari pengukuran: perubahan setpoint tidak menimbulkan lonjakan
+          const rawDeriv = -(this.measuredRpm - this.prevRpm) / actualDt;
           const alpha = actualDt / (0.015 + actualDt);
           this.filteredDerivative =
             alpha * rawDeriv + (1 - alpha) * this.filteredDerivative;
           const dTerm = this.pid.kd * this.filteredDerivative;
 
-          const candidateOutput = pTerm + this.integralTerm + dTerm;
+          const candidateOutput = ff + pTerm + this.integralTerm + dTerm;
           const saturatingHigh = candidateOutput >= 100 && error > 0;
           const saturatingLow = candidateOutput <= 0 && error < 0;
 
           if (!saturatingHigh && !saturatingLow) {
             this.integralTerm += this.pid.ki * error * actualDt;
-            this.integralTerm = Math.max(-20, Math.min(95, this.integralTerm));
+            this.integralTerm = Math.max(-60, Math.min(100, this.integralTerm));
           }
 
-          const rawOut = pTerm + this.integralTerm + dTerm;
+          const rawOut = ff + pTerm + this.integralTerm + dTerm;
           this.currentDutyPct = Math.max(0, Math.min(100, rawOut));
-          this.prevError = error;
+          this.prevRpm = this.measuredRpm;
 
           this.lastPTerm = pTerm;
           this.lastITerm = this.integralTerm;
@@ -263,7 +297,7 @@ export class MotorPidSimulator {
       motorOn: this.motorOn,
       dir: this.dir,
       enableHigh: this.motorOn,
-      setpointRpm: this.mode === 'PID' ? this.pid.setpointRpm : 0,
+      setpointRpm: this.mode === 'PID' ? Number(this.spEff.toFixed(1)) : 0,
       actualRpm: Number(this.measuredRpm.toFixed(1)),
       trueRpm: Number(this.trueRpm.toFixed(1)),
       pwmDutyPct: Number(this.currentDutyPct.toFixed(1)),
@@ -272,7 +306,7 @@ export class MotorPidSimulator {
       lpwmRaw,
       errorRpm: Number(
         (this.mode === 'PID'
-          ? this.pid.setpointRpm - this.measuredRpm
+          ? this.spEff - this.measuredRpm
           : 0
         ).toFixed(1)
       ),
@@ -292,6 +326,10 @@ export class MotorPidSimulator {
       runMs: this.runId ? Math.round((this.elapsedSec - this.runStartSec) * 1000) : 0,
       encoderTotal: this.encoderTotal,
       cpr: ENCODER_CPR,
+      targetRpm: this.pid.setpointRpm,
+      rampRpmPerSec: this.pid.rampRpmPerSec,
+      ffSlope: this.pid.ffSlope,
+      ffOffset: this.pid.ffOffset,
     };
   }
 }

@@ -71,7 +71,69 @@ function parseTelemetry(data: Record<string, unknown>, id: number): TelemetryPoi
     runMs: num(data.runMs, 0),
     encoderTotal: data.encoderTotal == null ? null : num(data.encoderTotal, 0),
     cpr: data.cpr == null ? null : num(data.cpr, 0),
+    targetRpm: num(data.setpointRpm, 0),
+    rampRpmPerSec: null,
+    ffSlope: null,
+    ffOffset: null,
   };
+}
+
+/**
+ * Format v2: beberapa sampel per pesan, kolom ringkas.
+ * s: [tMs, runId, runMs, flags, spEff, rpm, duty, p, i, d, ticks, total]
+ * flags: bit0 motorOn, bit1 CW, bit2 STEP_DUTY, bit3 gangguan.
+ */
+function parseBatch(data: Record<string, unknown>, nextId: () => number): TelemetryPoint[] {
+  const rows = Array.isArray(data.s) ? (data.s as unknown[]) : [];
+  const now = Date.now();
+  const out: TelemetryPoint[] = [];
+  for (const raw of rows) {
+    if (!Array.isArray(raw) || raw.length < 12) continue;
+    const r = raw.map((v) => num(v, 0));
+    const [tMs, runId, runMs, flags, spEff, rpm, duty, p, i, d, ticks, total] = r;
+    const motorOn = (flags & 1) !== 0;
+    const dir: MotorDirection = flags & 2 ? 'CW' : 'CCW';
+    const mode: ControlMode = flags & 4 ? 'STEP_DUTY' : 'PID';
+    const pwmRaw = Math.round((duty / 100) * 255);
+    out.push({
+      id: nextId(),
+      elapsedSec: tMs / 1000,
+      timestampMs: now,
+      mode,
+      motorOn,
+      dir,
+      enableHigh: motorOn,
+      setpointRpm: mode === 'PID' ? spEff : 0,
+      actualRpm: rpm,
+      trueRpm: rpm,
+      pwmDutyPct: duty,
+      pwmRaw,
+      rpwmRaw: motorOn && dir === 'CW' ? pwmRaw : 0,
+      lpwmRaw: motorOn && dir === 'CCW' ? pwmRaw : 0,
+      errorRpm: mode === 'PID' && motorOn ? Number((spEff - rpm).toFixed(2)) : 0,
+      pTerm: p,
+      iTerm: i,
+      dTerm: d,
+      sampleTimeMs: num(data.ts, 50),
+      kp: num(data.kp, 0),
+      ki: num(data.ki, 0),
+      kd: num(data.kd, 0),
+      disturbanceActive: (flags & 8) !== 0,
+      busVoltageV: 12,
+      currentMa: null,
+      encoderCountsDelta: ticks,
+      experimentNo: 1,
+      runId,
+      runMs,
+      encoderTotal: total,
+      cpr: data.cpr == null ? null : num(data.cpr, 0),
+      targetRpm: num(data.sp, spEff),
+      rampRpmPerSec: data.ramp == null ? null : num(data.ramp, 0),
+      ffSlope: data.ffS == null ? null : num(data.ffS, 0),
+      ffOffset: data.ffO == null ? null : num(data.ffO, 0),
+    });
+  }
+  return out;
 }
 
 export class PengadukMqttClient {
@@ -143,8 +205,12 @@ export class PengadukMqttClient {
           handlers.onDeviceStatus(Boolean(data.online));
         } else if (topic.endsWith('/telemetry')) {
           // Telemetri 20 Hz sengaja tidak dicatat ke log
-          this.rxCounter += 1;
-          handlers.onTelemetry(parseTelemetry(data, this.rxCounter));
+          if (data.v === 2) {
+            for (const pt of parseBatch(data, () => ++this.rxCounter)) handlers.onTelemetry(pt);
+          } else {
+            this.rxCounter += 1;
+            handlers.onTelemetry(parseTelemetry(data, this.rxCounter));
+          }
         }
       });
 
@@ -187,7 +253,7 @@ export class PengadukMqttClient {
     return true;
   }
 
-  /** Slider mengirim banyak perubahan; kirim paling sering tiap 120 ms, nilai terakhir pasti terkirim. */
+  /** Slider mengirim banyak perubahan; kirim paling sering tiap 200 ms (5 Hz), nilai terakhir pasti terkirim. */
   private publishThrottled(subtopic: string, payload: Record<string, unknown>) {
     const slot = this.throttled.get(subtopic) ?? { timer: null, next: null };
     this.throttled.set(subtopic, slot);
@@ -205,7 +271,7 @@ export class PengadukMqttClient {
           this.publish(subtopic, p);
           arm();
         }
-      }, 120);
+      }, 200);
     };
     arm();
   }

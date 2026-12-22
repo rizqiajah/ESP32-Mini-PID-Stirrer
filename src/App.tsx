@@ -21,8 +21,12 @@ import {
   computeOpenLoopMetrics,
   computeTransientMetrics,
   extractStepWindow,
+  tailMean,
+  toWindow,
 } from './simulation/metrics';
 import { ExperimentRunner, RunnerView } from './experiments/runner';
+import { fitLinearity } from './simulation/tuning';
+import { checkFullDuty, staleCprRuns } from './simulation/cprCheck';
 import { clearPersistedState, usePersistentState, useRunStore } from './experiments/store';
 import { DEFAULT_MQTT_CONFIG, OLD_DEFAULT_BROKERS, PengadukMqttClient } from './services/mqttService';
 import { exportTelemetryToCsv } from './utils/csvExport';
@@ -79,7 +83,12 @@ const INITIAL_PID: PidParameters = {
   kd: DEFAULT_VARIANTS.var3.kd,
   setpointRpm: 160,
   sampleTimeMs: 50,
+  rampRpmPerSec: 100,
+  ffSlope: 0,
+  ffOffset: 0,
 };
+/** Di atas ini data dianggap tertinggal dan pengguna diberi peringatan. */
+export const LAG_WARN_MS = 1000;
 
 const INITIAL_STEP: StepDutyConfig = { manualDutyPct: 50, baseDutyPct: 0, stepTargetDutyPct: 65 };
 const INITIAL_CONNECTION = {
@@ -120,6 +129,10 @@ const EMPTY_POINT: TelemetryPoint = {
   runMs: 0,
   encoderTotal: null,
   cpr: null,
+  targetRpm: 0,
+  rampRpmPerSec: null,
+  ffSlope: null,
+  ffOffset: null,
 };
 
 const IDLE_RUNNER: RunnerView = { phase: 'idle', plan: null, index: 0, total: 0, tSec: 0, points: [] };
@@ -142,7 +155,9 @@ export function App() {
     [savedConfig, password]
   );
 
-  const [pid, setPid] = usePersistentState<PidParameters>('pid', INITIAL_PID);
+  const [storedPid, setPid] = usePersistentState<PidParameters>('pid', INITIAL_PID);
+  // Data dari versi lama belum punya ramp & feedforward; lengkapi dengan nilai awal
+  const pid = useMemo(() => ({ ...INITIAL_PID, ...storedPid }), [storedPid]);
   const [variants, setVariants] = usePersistentState<TuningVariants>('variants', DEFAULT_VARIANTS);
   const [bandPct, setBandPct] = usePersistentState<SettlingBandPct>('band', 2);
   const [reference, setReference] = usePersistentState<MetricReference>('reference', 'final');
@@ -193,6 +208,10 @@ export function App() {
   const pending = useRef<TelemetryPoint[]>([]);
   const lastPoint = useRef<TelemetryPoint>(EMPTY_POINT);
   const lastRxMs = useRef(0);
+  /** Selisih jam terkecil (terima - jam ESP32); keterlambatan = selisih saat ini - nilai ini. */
+  const clockOffsetMs = useRef<number | null>(null);
+  const lagMs = useRef(0);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const lastCommandMs = useRef(0);
   const adoptDevice = useRef(false);
 
@@ -255,7 +274,7 @@ export function App() {
             }
           },
           onRecord: (run) => {
-            addRun(run);
+            addRun(run.source === 'MQTT' ? { ...run, cpr: lastPoint.current.cpr } : run);
             addLog(`${run.label}: data tersimpan`, 'success');
           },
           onFinish: () => {
@@ -287,6 +306,8 @@ export function App() {
       if (ui.current.source === 'MQTT') {
         const fresh = Date.now() - lastRxMs.current < STALE_MS;
         setTelemetryFresh(fresh);
+        const lag = fresh ? Math.round(lagMs.current / 50) * 50 : null;
+        setLatencyMs((prev) => (prev === lag ? prev : lag));
         if (!fresh && runner.active && Date.now() - lastRxMs.current > STALE_MS * 2) {
           runner.abort('Telemetri ESP32 terputus');
         }
@@ -307,6 +328,9 @@ export function App() {
   const clearLive = useCallback(() => {
     pending.current = [];
     lastPoint.current = EMPTY_POINT;
+    clockOffsetMs.current = null;
+    lagMs.current = 0;
+    setLatencyMs(null);
     setHistory([]);
     setPidStepWindow((w) => ({ ...w, startSec: null }));
     setOpenLoopStepWindow((w) => ({ ...w, startSec: null }));
@@ -356,6 +380,11 @@ export function App() {
         ]),
       onTelemetry: (pt) => {
         lastRxMs.current = Date.now();
+        // Jam ESP32 dan jam browser berbeda; yang diukur adalah tambahan tunda di atas
+        // tunda terkecil yang pernah terlihat. Sampel terakhir dalam satu kiriman = terbaru.
+        const skew = pt.timestampMs - pt.elapsedSec * 1000;
+        if (clockOffsetMs.current === null || skew < clockOffsetMs.current) clockOffsetMs.current = skew;
+        lagMs.current = skew - clockOffsetMs.current;
         setDeviceOnline(true);
         if (pt.elapsedSec < lastPoint.current.elapsedSec - 1) {
           // Jam perangkat mundur = ESP32 baru saja restart
@@ -366,13 +395,18 @@ export function App() {
         if (adoptDevice.current && !runner.active) {
           // Tampilkan parameter yang benar-benar aktif di perangkat
           adoptDevice.current = false;
-          setPid({
+          setPid((prev) => ({
+            ...INITIAL_PID,
+            ...prev,
             kp: Number(pt.kp.toFixed(4)),
             ki: Number(pt.ki.toFixed(4)),
             kd: Number(pt.kd.toFixed(5)),
-            setpointRpm: pt.setpointRpm,
+            setpointRpm: pt.targetRpm,
             sampleTimeMs: pt.sampleTimeMs,
-          });
+            ...(pt.rampRpmPerSec !== null ? { rampRpmPerSec: pt.rampRpmPerSec } : {}),
+            ...(pt.ffSlope !== null ? { ffSlope: pt.ffSlope } : {}),
+            ...(pt.ffOffset !== null ? { ffOffset: pt.ffOffset } : {}),
+          }));
         }
         if (Date.now() - lastCommandMs.current > COMMAND_GRACE_MS) {
           if (pt.motorOn !== ui.current.motorOn) setMotorOn(pt.motorOn);
@@ -626,6 +660,21 @@ export function App() {
   }, [toast]);
 
   const sourceRuns = useMemo(() => runs.filter((r) => r.source === source), [runs, source]);
+  /** CPR aktif di ESP32, dari telemetri terakhir yang diterima. */
+  const deviceCpr = source === 'MQTT' && latest.cpr !== null && latest.cpr > 0 ? latest.cpr : null;
+  const fullDuty = useMemo(() => checkFullDuty(sourceRuns, deviceCpr), [sourceRuns, deviceCpr]);
+  const staleRuns = useMemo(() => staleCprRuns(sourceRuns, deviceCpr), [sourceRuns, deviceCpr]);
+  /** Feedforward diambil dari garis linear hasil uji 10–100% pada sumber data aktif. */
+  const ffFit = useMemo(() => {
+    const fit = fitLinearity(
+      sourceRuns
+        .filter((r) => r.kind === 'linearity')
+        .map((r) => ({ duty: Number(r.key), rpm: tailMean(toWindow(r.points), 0.25) }))
+    );
+    return fit && fit.slope > 0.05
+      ? { slope: Number(fit.slope.toFixed(3)), offset: Number((-fit.intercept / fit.slope).toFixed(2)) }
+      : null;
+  }, [sourceRuns]);
   const lab: LabProps = {
     source,
     runs: sourceRuns,
@@ -646,6 +695,7 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <HeaderBar
           latest={latest}
+          latencyMs={latencyMs}
           source={source}
           mqttStatus={mqttStatus.status}
           telemetryFresh={telemetryFresh}
@@ -672,6 +722,50 @@ export function App() {
             </p>
           )}
           {activeTab !== 'connection' && activeTab !== 'ts-analysis' && <SimulationNotice source={source} />}
+          {source === 'MQTT' && (fullDuty?.tooHigh || staleRuns.length > 0) && (
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs leading-relaxed text-rose-100">
+              <div className="max-w-4xl space-y-1">
+                {fullDuty?.tooHigh && (
+                  <p>
+                    <strong>RPM tidak masuk akal.</strong> Pada duty 100% terbaca {fullDuty.rpmAtCurrentCpr.toFixed(0)} RPM,
+                    padahal motor ini maksimal sekitar 220 RPM. CPR encoder hampir pasti salah, jadi semua angka
+                    RPM ikut salah. Kalibrasi CPR di menu <strong>Koneksi ESP32</strong>.
+                  </p>
+                )}
+                {staleRuns.length > 0 && (
+                  <p>
+                    {staleRuns.length} rekaman ESP32 diukur dengan CPR yang berbeda dari CPR aktif sekarang (
+                    {deviceCpr}) atau belum tercatat CPR-nya. Angka RPM-nya tidak bisa dipakai; hapus lalu ulangi
+                    pengujiannya.
+                  </p>
+                )}
+              </div>
+              <div className="flex gap-2">
+                {activeTab !== 'connection' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('connection')}
+                    className="rounded-lg border border-rose-400/50 px-3 py-1.5 font-semibold text-rose-100 hover:bg-rose-500/20"
+                  >
+                    Buka Kalibrasi CPR
+                  </button>
+                )}
+                {staleRuns.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = new Set(staleRuns.map((r) => r.id));
+                      removeRuns((r) => ids.has(r.id));
+                      addLog(`${ids.size} rekaman dengan CPR lama dihapus`, 'warning');
+                    }}
+                    className="rounded-lg bg-rose-500 px-3 py-1.5 font-semibold text-white hover:bg-rose-400"
+                  >
+                    Hapus {staleRuns.length} rekaman lama
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <Suspense key={resetCount} fallback={<p className="text-xs text-slate-400">Memuat halaman…</p>}>
             {activeTab === 'overview' && (
@@ -736,6 +830,7 @@ export function App() {
                   onRunPidStepTest={handleRunPidStepTest}
                   onToggleDisturbance={handleToggleDisturbance}
                   onChangeBandPct={setBandPct}
+                  ffFit={ffFit}
                 />
                 <TuningReport
                   {...lab}
@@ -777,6 +872,7 @@ export function App() {
             {activeTab === 'connection' && (
               <ConnectionView
                 source={source}
+                latencyMs={latencyMs}
                 config={mqttConfig}
                 status={mqttStatus.status}
                 statusDetail={mqttStatus.detail}
@@ -784,6 +880,7 @@ export function App() {
                 telemetryFresh={telemetryFresh}
                 latest={latest}
                 log={mqttLog}
+                fullDuty={fullDuty}
                 onChangeSource={changeSource}
                 onConnect={(c) => {
                   setSavedConfig({ brokerUrl: c.brokerUrl.trim(), topicPrefix: c.topicPrefix, username: c.username });

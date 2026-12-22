@@ -8,9 +8,11 @@ import {
   TelemetryPoint,
 } from '../types/telemetry';
 import { Btn, Card, NumberField, Segmented } from './ui';
+import { FullDutyCheck, IMPOSSIBLE_RPM, RATED_NO_LOAD_RPM } from '../simulation/cprCheck';
 
 interface ConnectionViewProps {
   source: DataSourceMode;
+  latencyMs: number | null;
   config: MqttConnectionConfig;
   status: MqttStatus;
   statusDetail: string;
@@ -21,6 +23,8 @@ interface ConnectionViewProps {
   onChangeSource: (s: DataSourceMode) => void;
   onConnect: (c: MqttConnectionConfig) => void;
   onSendCpr: (cpr: number) => void;
+  /** Hasil uji open-loop 100% ESP32, untuk cek & estimasi CPR. */
+  fullDuty: FullDutyCheck | null;
 }
 
 export const STATUS_TEXT: Record<MqttStatus, string> = {
@@ -36,6 +40,7 @@ const Dot: React.FC<{ ok: boolean }> = ({ ok }) => (
 
 export const ConnectionView: React.FC<ConnectionViewProps> = ({
   source,
+  latencyMs,
   config,
   status,
   statusDetail,
@@ -46,6 +51,7 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({
   onChangeSource,
   onConnect,
   onSendCpr,
+  fullDuty,
 }) => {
   const [form, setForm] = useState(config);
   const [turns, setTurns] = useState(10);
@@ -128,6 +134,15 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({
               <Dot ok={telemetryFresh} />
               Telemetri: {telemetryFresh ? 'Diterima' : 'Tidak ada data dalam 2 detik terakhir'}
             </li>
+            {source === 'MQTT' && telemetryFresh && latencyMs !== null && (
+              <li className="flex items-center gap-2.5">
+                <Dot ok={latencyMs <= 1000} />
+                Keterlambatan data: {latencyMs} ms
+                <span className="text-slate-400">
+                  {latencyMs <= 1000 ? '(normal di bawah 1000 ms)' : '(data tertinggal, periksa sinyal WiFi ESP32)'}
+                </span>
+              </li>
+            )}
           </ul>
         </Card>
 
@@ -170,6 +185,65 @@ export const ConnectionView: React.FC<ConnectionViewProps> = ({
             <span className="font-mono-num text-slate-200">
               {source === 'MQTT' && latest.cpr !== null ? latest.cpr : '—'}
             </span>
+            {newCpr !== null && newCpr >= 10 && fullDuty && fullDuty.cprUsed !== null && (
+              <>
+                {' '}· Dengan CPR baru, duty 100% akan terbaca sekitar{' '}
+                <span className="font-mono-num text-slate-200">
+                  {((fullDuty.rpm * fullDuty.cprUsed) / newCpr).toFixed(0)} RPM
+                </span>{' '}
+                (wajar: sekitar {RATED_NO_LOAD_RPM} RPM tanpa beban).
+              </>
+            )}
+          </p>
+          {source === 'MQTT' && telemetryFresh && latest.actualRpm > IMPOSSIBLE_RPM && (
+            <p className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+              Saat ini terbaca {latest.actualRpm.toFixed(0)} RPM, di atas kemampuan motor (maks sekitar{' '}
+              {RATED_NO_LOAD_RPM} RPM). CPR perlu dikalibrasi.
+            </p>
+          )}
+
+          <div className="mt-4 border-t border-[#2f3642] pt-3">
+            <h3 className="text-xs font-bold text-slate-200">Cadangan: estimasi dari uji Open-Loop 100%</h3>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+              Hanya bila kalibrasi 10 putaran di atas tidak bisa dilakukan. Estimasi ini menganggap motor tanpa
+              beban pada duty 100% berputar {RATED_NO_LOAD_RPM} RPM sesuai rating, padahal motor asli bisa
+              sedikit berbeda (tegangan, gesekan). Hasilnya perkiraan, bukan hasil ukur.
+            </p>
+            {fullDuty ? (
+              <div className="mt-2 flex flex-wrap items-end gap-3 text-[11px] text-slate-400">
+                <div>
+                  Duty 100% terbaca
+                  <div className="font-mono-num text-sm font-bold text-slate-100">{fullDuty.rpm.toFixed(1)} RPM</div>
+                </div>
+                <div>
+                  CPR saat diukur
+                  <div className="font-mono-num text-sm font-bold text-slate-100">
+                    {fullDuty.cprUsed ?? `${latest.cpr ?? '—'} (dianggap)`}
+                  </div>
+                </div>
+                <div>
+                  Estimasi CPR
+                  <div className="font-mono-num text-sm font-bold text-amber-200">
+                    {fullDuty.estimatedCpr ?? '—'}
+                  </div>
+                </div>
+                <Btn
+                  disabled={!canCalibrate || !fullDuty.estimatedCpr || fullDuty.estimatedCpr < 10}
+                  onClick={() => onSendCpr(fullDuty.estimatedCpr!)}
+                  className="py-2"
+                >
+                  Pakai estimasi
+                </Btn>
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-slate-500">
+                Belum ada data. Jalankan uji 10–100% di halaman Open-Loop dengan ESP32 tanpa beban.
+              </p>
+            )}
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-amber-200/90">
+            Setelah CPR diubah, semua data ESP32 yang lama (Open-Loop, PID, konsistensi, Ts) ikut salah skala.
+            Hapus dan ulangi pengujiannya.
           </p>
         </Card>
 

@@ -4,6 +4,8 @@ import { DataSourceMode, MqttStatus, TelemetryPoint } from '../types/telemetry';
 
 interface HeaderBarProps {
   latest: TelemetryPoint;
+  /** Tambahan tunda telemetri ESP32 (ms); null bila tidak ada data. */
+  latencyMs: number | null;
   source: DataSourceMode;
   mqttStatus: MqttStatus;
   telemetryFresh: boolean;
@@ -20,6 +22,7 @@ interface HeaderBarProps {
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   latest,
+  latencyMs,
   source,
   mqttStatus,
   telemetryFresh,
@@ -66,14 +69,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     source === 'DUMMY'
       ? 'Simulasi (bukan data ukur)'
       : telemetryFresh
-      ? `ESP32 terhubung · ${latest.actualRpm.toFixed(1)} RPM`
+      ? `ESP32 terhubung · ${latest.actualRpm.toFixed(1)} RPM${
+          latencyMs !== null ? ` · tunda ${(latencyMs / 1000).toFixed(1)} s` : ''
+        }`
       : mqttStatus === 'connected'
       ? 'Broker terhubung, menunggu ESP32'
       : mqttStatus === 'connecting'
       ? 'Menghubungkan ke broker'
       : 'ESP32 terputus';
+  const lagging = source === 'MQTT' && telemetryFresh && latencyMs !== null && latencyMs > 1000;
   const linkTone =
-    source === 'DUMMY' ? 'text-amber-300' : telemetryFresh ? 'text-[#4ade80]' : 'text-rose-300';
+    source === 'DUMMY' || lagging ? 'text-amber-300' : telemetryFresh ? 'text-[#4ade80]' : 'text-rose-300';
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2c333f] bg-[#1b2028] px-5 py-3.5">
@@ -109,6 +115,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <button type="button" onClick={onOpenConnection} className={`font-semibold underline-offset-2 hover:underline ${linkTone}`}>
             {linkText}
           </button>
+          {lagging && (
+            <span className="font-semibold text-amber-300">
+              Data tertinggal {(latencyMs! / 1000).toFixed(1)} detik. Periksa sinyal WiFi ESP32.
+            </span>
+          )}
         </div>
       </div>
 
